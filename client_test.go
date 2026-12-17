@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 type installation struct {
 	*httptest.Server
 	requests []*http.Request
+	bodies   []string
 }
 
 func serve(t *testing.T, status int, contentType, body string, headers map[string]string) *installation {
@@ -26,6 +28,8 @@ func serve(t *testing.T, status int, contentType, body string, headers map[strin
 	in := &installation{}
 	in.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in.requests = append(in.requests, r)
+		data, _ := io.ReadAll(r.Body)
+		in.bodies = append(in.bodies, string(data))
 		for name, value := range headers {
 			w.Header().Set(name, value)
 		}
@@ -196,8 +200,11 @@ func TestPathParametersAreEscaped(t *testing.T) {
 func TestResolvePathAndSearch(t *testing.T) {
 	in := serve(t, 200, "application/json", fixture(t, "content.json"), nil)
 	client := newClient(t, in)
-	if _, _, err := client.ResolvePath(context.Background(), "/about/company", nil); err != nil {
+	if _, _, err := client.Resolve(context.Background(), "/about/company", nil); err != nil {
 		t.Fatal(err)
+	}
+	if got := in.requests[0].URL.Query().Get("urlAlias"); got != "/about/company" {
+		t.Errorf("urlAlias = %q", got)
 	}
 	if got := in.requests[0].URL.Query().Get("path"); got != "/about/company" {
 		t.Errorf("path = %q", got)
@@ -340,5 +347,37 @@ func TestOptions(t *testing.T) {
 	}
 	if client.BaseURL() != in.URL+"/api/content/v1" {
 		t.Errorf("base URL = %s", client.BaseURL())
+	}
+}
+
+func TestPostsAJSONBody(t *testing.T) {
+	in := serve(t, 200, "application/json", `{"id":5,"kind":"node","nodeId":59,"name":"About us","folderId":0,"readable":true,"url":"/About-us"}`, nil)
+	client := newClient(t, in)
+	bookmark, _, err := client.BookmarksAdd(context.Background(), &exponentialcms.BookmarksAddRequest{NodeID: 59})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bookmark.ID != 5 {
+		t.Errorf("id = %d", bookmark.ID)
+	}
+	r := in.requests[0]
+	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("%s %s", r.Method, r.Header.Get("Content-Type"))
+	}
+	if got := in.bodies[0]; got != `{"nodeId":59}` {
+		t.Errorf("body = %s", got)
+	}
+}
+
+func TestARefusedDeleteIsAProblem(t *testing.T) {
+	in := serve(t, 403, "application/problem+json", problem(403, "forbidden", "Forbidden"), nil)
+	client := newClient(t, in)
+	_, _, err := client.AccountAPIKeysRevoke(context.Background(), 7)
+	var apiErr *exponentialcms.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 403 {
+		t.Fatalf("err = %v", err)
+	}
+	if in.requests[0].Method != http.MethodDelete || in.requests[0].URL.Path != "/api/content/v1/account/api-keys/7" {
+		t.Errorf("%s %s", in.requests[0].Method, in.requests[0].URL.Path)
 	}
 }

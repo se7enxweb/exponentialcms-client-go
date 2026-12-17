@@ -11,6 +11,15 @@
 - Updated: `GET /resolve` takes `urlAlias`; `path` is deprecated and still accepted.
 - Updated: `Content` is one object schema instead of an `allOf`, every cacheable GET takes `If-None-Match`, and eztags
   fields carry `<field>_tags`.
+- Added: Every operation of the contract, not only the GET ones: POST, PUT, PATCH and DELETE methods of `Client`,
+  with the JSON request body as a typed argument (`client.BookmarksAdd(ctx, &BookmarksAddRequest{NodeID: 59})`).
+  `scripts/generate.py` also learned list query parameters (comma separated), maps of typed values, values of several
+  types and schemas without a type (kept as `json.RawMessage`), and ignores the validation keywords the server checks.
+- Added: `Client.Resolve(ctx, alias, params)` sends the alias as `urlAlias` and as the deprecated `path`, so it reads
+  the same content from kernels before the 6.0.15 contract and current ones.
+- Updated: `Content` is no longer an alias of `ContentBase` (the contract dropped `allOf`); both have `Field`, and
+  `FieldValue` takes either (`FieldReader`).
+- Added: Tests of a POST with a JSON body and a refused DELETE (RFC 9457 problem).
 
 ## 0.0.1
 

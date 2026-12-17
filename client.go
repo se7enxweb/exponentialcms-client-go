@@ -1,6 +1,7 @@
 package exponentialcms
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,6 +71,8 @@ func (c *Client) GoString() string {
 // request is one request of an operation, as a generated method describes it.
 type request struct {
 	operation           string
+	method              string
+	body                any
 	path                []string
 	query               url.Values
 	header              http.Header
@@ -77,9 +80,10 @@ type request struct {
 	acceptsImageAliases bool
 }
 
-func newRequest(operation string, path []string, acceptsLanguage, acceptsImageAliases bool) *request {
+func newRequest(operation, method string, path []string, acceptsLanguage, acceptsImageAliases bool) *request {
 	return &request{
 		operation:           operation,
+		method:              method,
 		path:                path,
 		query:               url.Values{},
 		header:              http.Header{},
@@ -120,9 +124,20 @@ func (c *Client) do(ctx context.Context, r *request, out any) (*Response, error)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	var payload io.Reader
+	if r.body != nil {
+		encoded, err := json.Marshal(r.body)
+		if err != nil {
+			return nil, err
+		}
+		payload = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, address, payload)
 	if err != nil {
 		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json, application/problem+json")
 	req.Header.Set("User-Agent", c.userAgent)
@@ -155,4 +170,26 @@ func (c *Client) do(ctx context.Context, r *request, out any) (*Response, error)
 	default:
 		return resp, newAPIError(resp, body)
 	}
+}
+
+// joinValues writes the values of a list query parameter comma separated (style form, explode false).
+func joinValues[T any](values []T, format func(T) string) string {
+	parts := make([]string, len(values))
+	for i, v := range values {
+		parts[i] = format(v)
+	}
+	return strings.Join(parts, ",")
+}
+
+// Resolve reads the content at a URL alias of the site (GET /resolve), e.g. "/About-us". The alias is sent as
+// urlAlias and as the deprecated path: a kernel before the 6.0.15 contract knows only path, a current one takes
+// urlAlias when both are sent. params may be nil; its URLAlias and Path are set from alias.
+func (c *Client) Resolve(ctx context.Context, alias string, params *ResolvePathParams) (*Content, *Response, error) {
+	p := ResolvePathParams{}
+	if params != nil {
+		p = *params
+	}
+	p.URLAlias = alias
+	p.Path = alias
+	return c.ResolvePath(ctx, &p)
 }
