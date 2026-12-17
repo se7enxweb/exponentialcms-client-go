@@ -19,7 +19,7 @@ func ExampleNewClient() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	version, resp, err := client.GetVersion(context.Background())
+	version, resp, err := client.GetVersion(context.Background(), nil)
 	if err != nil {
 		log.Fatal(err)
 	}

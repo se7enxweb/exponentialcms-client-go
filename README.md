@@ -15,7 +15,7 @@ the kernel's current contract every day, validates it as OpenAPI 3.1, regenerate
 ## Install
 
 ```sh
-go get github.com/se7enxweb/exponentialcms-client-go@v0.0.1
+go get github.com/se7enxweb/exponentialcms-client-go@v0.0.2
 ```
 
 The module needs Go 1.22 or later. Documentation: [pkg.go.dev](https://pkg.go.dev/github.com/se7enxweb/exponentialcms-client-go).
@@ -74,7 +74,7 @@ default:
 The example command lists the content below a location, page by page:
 
 ```sh
-go run github.com/se7enxweb/exponentialcms-client-go/examples/children@v0.0.1 https://www.example.com/api/content/v1 2 eng-GB
+go run github.com/se7enxweb/exponentialcms-client-go/examples/children@v0.0.2 https://www.example.com/api/content/v1 2 eng-GB
 ```
 
 Every answer carries the server's schema hash (`X-Exponential-Schema`); `Response.SchemaMatches()` compares it with
@@ -82,9 +82,9 @@ Every answer carries the server's schema hash (`X-Exponential-Schema`); `Respons
 
 ## Your own classes
 
-This client covers the kernel's core contract: the operations and value types every installation has. A class's
+This client covers the kernel's extended contract: the operations and value types of every kernel feature set. A class's
 content comes as `Content` with its fields as JSON values. For types of your site's own classes, point the generator
-at its document: `scripts/generate.sh` with `schema/exponential-core.openapi.json` replaced by
+at its document: `scripts/generate.sh` with `schema/exponential-extended.openapi.json` replaced by
 `https://www.example.com/api/openapi.json`.
 
 ## Other clients

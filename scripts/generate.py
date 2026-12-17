@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generates the Go client from the kernel's core contract.
+"""Generates the Go client from one of the kernel's contracts.
 
-Reads schema/exponential-core.openapi.json (OpenAPI 3.1) and writes models_gen.go (the schemas as Go types) and
+Reads schema/exponential-$CONTRACT.openapi.json (OpenAPI 3.1; CONTRACT=core|extended, default extended here)
+and writes models_gen.go (the schemas as Go types) and
 operations_gen.go (one method of Client per operation, with its parameters). Never edit those two files: change this
 generator and run scripts/generate.sh, which also formats them with gofmt.
 
@@ -9,14 +10,22 @@ A construct of the contract this generator does not know is an error, never a gu
 starts using one, CI fails here and the generator learns it in the same pull request.
 """
 import json
+import os
 import pathlib
 import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCHEMA = ROOT / "schema" / "exponential-core.openapi.json"
+CONTRACT = os.environ.get("CONTRACT", "extended")
+if CONTRACT not in ("core", "extended"):
+    sys.exit(f"FAIL CONTRACT={CONTRACT}: use core or extended")
+SCHEMA = ROOT / "schema" / f"exponential-{CONTRACT}.openapi.json"
 SOURCE = ROOT / "schema" / "SOURCE.json"
 DOC_KEYS = {"description", "format", "minimum", "maximum", "deprecated", "example", "examples", "title", "default"}
+# validation keywords: the server checks them, the types do not carry them
+DOC_KEYS |= {"pattern", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "exclusiveMinimum",
+             "exclusiveMaximum", "multipleOf", "minimum", "maximum", "default", "title", "deprecated", "format"}
+METHODS = ("get", "post", "put", "patch", "delete")
 
 
 def fail(message):
@@ -67,7 +76,7 @@ class Contract:
             self.component(name, schema)
         self.operations = [self.operation(path, method, op)
                            for path, item in document["paths"].items()
-                           for method, op in item.items()]
+                           for method, op in item.items() if method in METHODS]
 
     def register(self, name, entry):
         if name in self.types:
@@ -102,8 +111,9 @@ class Contract:
             check_keys(schema, {"oneOf"}, hint)
             options = schema["oneOf"]
             rest = [o for o in options if o != {"type": "null"}]
-            if len(options) != 2 or len(rest) != 1:
-                fail(f"{hint}: oneOf is supported as [X, null] only")
+            if len(rest) != 1:
+                # one of several shapes (an object or a text ...): kept as the JSON it is
+                return ("any",)
             return ("null", self.parse(rest[0], hint, open_enums))
         kind = schema.get("type")
         nullable = False
@@ -111,7 +121,8 @@ class Contract:
             nullable = "null" in kind
             kinds = [k for k in kind if k != "null"]
             if len(kinds) != 1:
-                fail(f"{hint}: a type list is supported as [X] or [X, null] only")
+                # a value of several types ("string" or "integer" ...): kept as the JSON it is
+                return ("any",)
             kind = kinds[0]
         if "enum" in schema:
             check_keys(schema, {"type", "enum"}, hint)
@@ -146,9 +157,14 @@ class Contract:
                 ir = ("ref", hint)
             else:
                 extra = schema.get("additionalProperties", True)
-                if extra is not True:
-                    fail(f"{hint}: only additionalProperties true is supported")
-                ir = ("map",)
+                if extra is True or extra is False:
+                    ir = ("map",)
+                else:
+                    # a map from names to values of one schema
+                    ir = ("dict", self.parse(extra, hint + "Value", open_enums))
+        elif kind is None and not (set(schema) - DOC_KEYS):
+            # a schema without a type (any JSON value)
+            ir = ("any",)
         else:
             fail(f"{hint}: the type {kind!r} is not supported")
         return ("null", ir) if nullable else ir
@@ -174,7 +190,9 @@ class Contract:
                 fail(f"unknown parameter {ref}")
             component = ref[len(prefix):]
             param = self.parameters[component]
-        check_keys(param, {"name", "in", "required", "schema"}, f"{op_name} parameter")
+        check_keys(param, {"name", "in", "required", "schema", "style", "explode"}, f"{op_name} parameter")
+        if param["schema"].get("type") == "array" and (param.get("style", "form") != "form" or param.get("explode", True)):
+            fail(f"{op_name}: the list parameter {param['name']} is supported as style form, explode false only")
         where = param["in"]
         if where not in ("path", "query", "header"):
             fail(f"{op_name}: parameters in {where} are not supported")
@@ -183,17 +201,26 @@ class Contract:
             ir = ("enum", hint)
         else:
             ir = self.parse(param["schema"], hint, open_enums=False)
-        if ir[0] in ("list", "map", "null", "ref"):
+        if ir[0] == "null":
+            ir = ir[1]
+        if ir[0] in ("map", "dict", "null", "ref", "any") or (ir[0] == "list" and ir[1][0] not in ("int", "str", "enum")):
             fail(f"{op_name}: the parameter {param['name']} has a type that is not supported")
         return {"wire": param["name"], "in": where, "required": where == "path" or param.get("required", False),
                 "ir": ir, "description": param.get("description")}
 
     def operation(self, path, method, op):
-        if method != "get":
-            fail(f"{method.upper()} {path}: only GET operations are supported")
-        check_keys(op, {"operationId", "tags", "summary", "parameters", "responses", "security"}, path)
+        check_keys(op, {"operationId", "tags", "summary", "parameters", "responses", "security", "requestBody"}, path)
         op_id = op.get("operationId") or fail(f"{path}: no operationId")
         params = [self.parameter(p, pascal(op_id)) for p in op.get("parameters", [])]
+        body = None
+        if "requestBody" in op:
+            request = op["requestBody"]
+            check_keys(request, {"required", "content"}, f"{op_id} requestBody")
+            if set(request["content"]) != {"application/json"}:
+                fail(f"{op_id}: only application/json request bodies are supported")
+            body = {"ir": self.parse(request["content"]["application/json"]["schema"], pascal(op_id) + "Request",
+                                     open_enums=True),
+                    "required": request.get("required", False)}
         ok = op["responses"].get("200") or fail(f"{op_id}: no 200 answer")
         content = ok.get("content", {}).get("application/json") or fail(f"{op_id}: the 200 answer is not JSON")
         result = self.parse(content["schema"], pascal(op_id) + "Result", open_enums=True)
@@ -207,8 +234,9 @@ class Contract:
                 segments.append(("param", found[0]))
             else:
                 segments.append(("literal", segment))
-        return {"id": op_id, "path": path, "summary": op.get("summary"), "description": op.get("description"),
-                "params": params, "result": result, "segments": segments}
+        return {"id": op_id, "path": path, "method": method.upper(), "summary": op.get("summary"),
+                "description": op.get("description"), "params": params, "body": body, "result": result,
+                "segments": segments}
 
 
 
@@ -233,9 +261,14 @@ def go_type(ir, uses):
     if kind == "map":
         uses.add("encoding/json")
         return "map[string]json.RawMessage"
+    if kind == "dict":
+        return "map[string]" + go_type(ir[1], uses)
+    if kind == "any":
+        uses.add("encoding/json")
+        return "json.RawMessage"
     if kind == "null":
         inner = go_type(ir[1], uses)
-        return inner if ir[1][0] in ("list", "map") else "*" + inner
+        return inner if ir[1][0] in ("list", "map", "dict", "any") else "*" + inner
     fail(f"no Go type for {ir}")
 
 
@@ -253,7 +286,7 @@ def imports(uses):
 
 
 def header(source):
-    return (f"// Code generated by scripts/generate.py from schema/exponential-core.openapi.json "
+    return (f"// Code generated by scripts/generate.py from schema/{SCHEMA.name} "
             f"(schema {source['schemaHash']}). DO NOT EDIT.")
 
 
@@ -282,7 +315,7 @@ def models(contract, source):
                     body.append("\t// Deprecated: the contract marks it deprecated.")
                 tag = field["wire"]
                 if not field["required"]:
-                    if ir[0] not in ("null", "list", "map"):
+                    if ir[0] not in ("null", "list", "map", "dict", "any"):
                         ir = ("null", ir)
                     tag += ",omitempty"
                 body.append(f"\t{ident} {go_type(ir, uses)} `json:{json.dumps(tag)}`")
@@ -324,6 +357,9 @@ def param_type(ir, uses):
 
 def param_value(ir, expr, uses):
     kind = ir[0]
+    if kind == "list":
+        item = param_value(ir[1], "v", uses)
+        return f"joinValues({expr}, func(v {go_type(ir[1], uses)}) string {{ return {item} }})"
     if kind == "int":
         uses.add("strconv")
         return f"strconv.FormatInt({expr}, 10)"
@@ -345,6 +381,8 @@ def param_value(ir, expr, uses):
 
 def is_set(ir, expr):
     kind = ir[0]
+    if kind == "list":
+        return f"len({expr}) > 0"
     if kind in ("num", "bool"):
         return f"{expr} != nil"
     if kind == "int":
@@ -381,13 +419,19 @@ def operations(contract, source):
         body.append(comment(f"{name}: {summary}"))
         body.append("//")
         tail = " params may be nil." if optional else ""
-        body.append(f"// GET {op['path']} ({op['id']}).{tail}")
+        body.append(f"// {op['method']} {op['path']} ({op['id']}).{tail}")
         if op["description"]:
             body.append("//")
             body.append(comment(op["description"]))
         args = ["ctx context.Context"]
         for p in required:
             args.append(f"{camel(p['wire'])} {param_type(p['ir'], uses)}")
+        request_body = op["body"]
+        if request_body:
+            body_type = go_type(request_body["ir"], uses)
+            if request_body["ir"][0] == "ref":
+                body_type = "*" + body_type
+            args.append(f"body {body_type}")
         if optional:
             args.append(f"params *{name}Params")
         ret = f"*{result_type}" if by_pointer else result_type
@@ -403,8 +447,10 @@ def operations(contract, source):
             else:
                 segments.append(param_value(value["ir"], camel(value["wire"]), uses))
         wires = {p["wire"] for p in op["params"] if p["in"] == "query"}
-        body.append(f"\tr := newRequest({json.dumps(op['id'])}, []string{{{', '.join(segments)}}}, "
+        body.append(f"\tr := newRequest({json.dumps(op['id'])}, {json.dumps(op['method'])}, []string{{{', '.join(segments)}}}, "
                     f"{str('lang' in wires).lower()}, {str('imageAliases' in wires).lower()})")
+        if request_body:
+            body.append("\tr.body = body")
         for p in required:
             if p["in"] == "path":
                 continue
