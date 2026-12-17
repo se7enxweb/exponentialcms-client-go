@@ -75,7 +75,7 @@ func TestGetVersionReadsTheHeadersOfTheAnswer(t *testing.T) {
 	})
 	client := newClient(t, in, exponentialcms.WithLanguage("eng-GB"))
 
-	version, resp, err := client.GetVersion(context.Background())
+	version, resp, err := client.GetVersion(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestResolvePathAndSearch(t *testing.T) {
 
 func TestGetOpenAPIDocument(t *testing.T) {
 	in := serve(t, 200, "application/json", `{"openapi":"3.1.0","paths":{}}`, nil)
-	document, _, err := newClient(t, in).GetOpenAPIDocument(context.Background())
+	document, _, err := newClient(t, in).GetOpenAPIDocument(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestAnErrorAnswerGivesItsProblemDetails(t *testing.T) {
 
 func TestARateLimitedAnswerSaysWhenToRetry(t *testing.T) {
 	in := serve(t, 429, "application/problem+json", problem(429, "rate_limited", "Too many requests"), map[string]string{"Retry-After": "30"})
-	_, _, err := newClient(t, in).ListClasses(context.Background())
+	_, _, err := newClient(t, in).ListClasses(context.Background(), nil)
 	var apiErr *exponentialcms.APIError
 	if !errors.Is(err, exponentialcms.ErrRateLimited) || !errors.As(err, &apiErr) || apiErr.RetryAfter != 30*time.Second {
 		t.Errorf("error = %v", err)
@@ -268,7 +268,7 @@ func TestARateLimitedAnswerSaysWhenToRetry(t *testing.T) {
 
 func TestAnErrorThatIsNotProblemDetailsKeepsItsBody(t *testing.T) {
 	in := serve(t, 502, "text/html", "<h1>Bad gateway</h1>", nil)
-	_, _, err := newClient(t, in).GetVersion(context.Background())
+	_, _, err := newClient(t, in).GetVersion(context.Background(), nil)
 	var apiErr *exponentialcms.APIError
 	if !errors.As(err, &apiErr) || apiErr.Problem != nil || apiErr.StatusCode != 502 || !strings.Contains(string(apiErr.Body), "Bad gateway") {
 		t.Errorf("error = %v", err)
@@ -294,7 +294,7 @@ func TestACurrentETagIsNotModified(t *testing.T) {
 
 func TestAnAnswerThatDoesNotFollowTheContractIsADecodeError(t *testing.T) {
 	in := serve(t, 200, "application/json", `{"api":"one"}`, nil)
-	_, _, err := newClient(t, in).GetVersion(context.Background())
+	_, _, err := newClient(t, in).GetVersion(context.Background(), nil)
 	var decodeErr *exponentialcms.DecodeError
 	if !errors.As(err, &decodeErr) || decodeErr.Operation != "getVersion" || !strings.Contains(string(decodeErr.Body), "one") {
 		t.Errorf("error = %v", err)
@@ -305,7 +305,7 @@ func TestTheContextCancelsTheRequest(t *testing.T) {
 	in := serve(t, 200, "application/json", fixture(t, "version.json"), nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := newClient(t, in).GetVersion(ctx); !errors.Is(err, context.Canceled) {
+	if _, _, err := newClient(t, in).GetVersion(ctx, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v", err)
 	}
 }
@@ -339,7 +339,7 @@ func TestOptions(t *testing.T) {
 	}
 	in := serve(t, 200, "application/json", fixture(t, "version.json"), nil)
 	client := newClient(t, in, exponentialcms.WithUserAgent("reader/1.0"), exponentialcms.WithHTTPClient(&http.Client{Timeout: time.Second}))
-	if _, _, err := client.GetVersion(context.Background()); err != nil {
+	if _, _, err := client.GetVersion(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := in.requests[0].Header.Get("User-Agent"); got != "reader/1.0" {

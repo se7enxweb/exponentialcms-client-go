@@ -20,6 +20,8 @@
 - Updated: `Content` is no longer an alias of `ContentBase` (the contract dropped `allOf`); both have `Field`, and
   `FieldValue` takes either (`FieldReader`).
 - Added: Tests of a POST with a JSON body and a refused DELETE (RFC 9457 problem).
+- Updated: Every cacheable GET takes `If-None-Match`, so `GetVersion`, `ListClasses` and `GetOpenAPIDocument` have a
+  `params` argument now (nil for none).
 
 ## 0.0.1
 
